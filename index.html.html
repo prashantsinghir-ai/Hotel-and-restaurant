@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>StayDine – Hotel & Restaurant Manager</title>
+<style>
+:root{box-sizing:border-box;--bg:#f6f4ef;--card:#fff;--tx:#1d2320;--mu:#6b746f;--ac:#0f766e;--ac2:#fff;--bd:#e3dfd6;--ok:#15803d;--bad:#b91c1c;--warn:#b45309;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141816;--card:#1e2421;--tx:#eef1ee;--mu:#9aa5a0;--ac:#2dd4bf;--ac2:#06231f;--bd:#2d3632;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#141816;--card:#1e2421;--tx:#eef1ee;--mu:#9aa5a0;--ac:#2dd4bf;--ac2:#06231f;--bd:#2d3632;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24;color-scheme:dark}
+*{box-sizing:border-box}html,body{margin:0}body{background:var(--bg);color:var(--tx);font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+button,input{font:inherit}input{width:100%;padding:11px 12px;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx)}
+button{cursor:pointer;border:0;border-radius:10px;padding:10px 14px;background:var(--ac);color:var(--ac2);font-weight:600}
+button.g{background:transparent;color:var(--tx);border:1px solid var(--bd)}button.s{padding:6px 10px;font-size:13px}
+.wrap{max-width:900px;margin:0 auto;padding:16px}
+.login{max-width:380px;margin:8vh auto;background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:24px}
+.login h1{margin:0 0 4px;font-size:24px}.mu{color:var(--mu)}.tabs{display:flex;gap:8px;margin:16px 0}.tabs button{flex:1}
+.f{display:grid;gap:10px}.err{color:var(--bad);font-size:13px;min-height:18px}
+header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+nav{display:flex;gap:6px;margin-bottom:16px;overflow-x:auto}nav button{white-space:nowrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px}
+.big{font-size:26px;font-weight:700}.tag{font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;border:1px solid currentColor}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0}
+h2{font-size:18px;margin:18px 0 10px}.sel{outline:2px solid var(--ac)}
+.sync-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50}
+.modal{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:20px;max-width:520px;width:100%;max-height:90vh;overflow-y:auto}
+pre{background:var(--bg);border:1px solid var(--bd);padding:10px;border-radius:8px;overflow-x:auto;font-size:12px;margin:6px 0}
+@media print{.noprint{display:none!important}body{background:#fff;color:#000}.card{border-color:#999}}
+</style></head><body>
+<div id="app" class="wrap"></div>
+<script>
+// === GOOGLE SHEETS CONFIG (Can also be configured in the Edit -> Cloud Sync tab) ===
+const DEFAULT_API_URL = "";
+const DEFAULT_API_TOKEN = "";
+const SYNC_INTERVAL_MS = 20000;
+
+const KEY='staydine_v1';
+const CFG_KEY='staydine_cloud_cfg';
+const seed=()=>({
+  updatedAt: Date.now(),
+  user:null,
+  rev:{hotel:0,rest:0},
+  rooms:[101,102,103,104,201,202,203,204].map((n,i)=>({n,type:i%4==3?'Suite':i%2?'Double':'Single',price:[1500,2200,2200,4500][i%4],st:'free',guest:''})),
+  tables:[1,2,3,4,5,6].map(n=>({n,order:[]})),
+  menu:[['Paneer Tikka',220],['Butter Naan',50],['Dal Makhani',240],['Veg Biryani',260],['Masala Dosa',150],['Thali',320],['Lassi',80],['Masala Chai',30]],
+  bills:[],
+  staff:[],
+  name:'StayDine'
+});
+
+let S;
+try{S=JSON.parse(localStorage.getItem(KEY))||seed()}catch(e){S=seed()}
+S.name=S.name||'StayDine';
+S.bills=S.bills||[];
+S.staff=S.staff||[];
+S.updatedAt=S.updatedAt||0;
+
+let cfg={url:DEFAULT_API_URL,token:DEFAULT_API_TOKEN};
+try{const savedCfg=JSON.parse(localStorage.getItem(CFG_KEY));if(savedCfg)cfg=Object.assign(cfg,savedCfg)}catch(e){}
+
+let viewBill=null,view='dash',tab='mobile',step=1,err='',pend='',selT=1;
+let syncStatus='Local only',syncing=false,dirty=false,showSetup=false;
+
+const $=s=>document.getElementById(s),inr=n=>'₹'+n.toLocaleString('en-IN');
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+const cloudConfigured=()=>cfg.url && cfg.url.startsWith('https://');
+
+function saveCfg(){
+  cfg.url=$('cfg-url').value.trim();
+  cfg.token=$('cfg-tok').value.trim();
+  try{localStorage.setItem(CFG_KEY,JSON.stringify(cfg))}catch(e){}
+  syncStatus=cloudConfigured()?'Checking cloud...':'Local only';
+  render();
+  if(cloudConfigured())pullCloud(true);
+}
+
+function saveLocal(){
+  try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
+}
+
+async function pushCloud(){
+  if(!cloudConfigured()){syncStatus='Local only';renderHeaderOnly();return}
+  syncing=true;syncStatus='Syncing...';renderHeaderOnly();
+  try{
+    const res=await fetch(cfg.url,{
+      method:'POST',
+      headers:{'Content-Type':'text/plain;charset=utf-8'},
+      body:JSON.stringify({token:cfg.token,state:S})
+    });
+    const data=await res.json();
+    if(data && data.ok){
+      dirty=false;
+      syncStatus='Synced '+new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    }else{
+      syncStatus='Auth / Sheet error';
+    }
+  }catch(e){
+    syncStatus='Offline (queued)';
+  }finally{
+    syncing=false;
+    renderHeaderOnly();
+  }
+}
+
+async function pullCloud(force=false){
+  if(!cloudConfigured()){syncStatus='Local only';renderHeaderOnly();return}
+  if(syncing)return;
+  if(dirty && !force)return;
+  syncing=true;syncStatus='Checking cloud...';renderHeaderOnly();
+  try{
+    const res=await fetch(`${cfg.url}?token=${encodeURIComponent(cfg.token)}&t=${Date.now()}`);
+    const data=await res.json();
+    if(data && data.state){
+      const remoteTs=data.state.updatedAt||0;
+      const localTs=S.updatedAt||0;
+      if(force || remoteTs > localTs){
+        S=Object.assign(seed(),data.state);
+        S.bills=S.bills||[];
+        S.staff=S.staff||[];
+        S.name=S.name||'StayDine';
+        dirty=false;
+        saveLocal();
+        render();
+      }
+      syncStatus='Synced '+new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    }else if(data && data.error){
+      syncStatus='Token mismatch';
+    }else{
+      syncStatus='Connected (empty)';
+    }
+  }catch(e){
+    syncStatus='Offline / check URL';
+  }finally{
+    syncing=false;
+    renderHeaderOnly();
+  }
+}
+
+async function syncNow(){
+  if(!cloudConfigured()){
+    showSetup=true;
+    render();
+    return;
+  }
+  if(dirty){
+    await pushCloud();
+  }else{
+    await pullCloud(true);
+  }
+}
+
+function save(){
+  S.updatedAt=Date.now();
+  dirty=true;
+  saveLocal();
+  pushCloud();
+}
+
+function exportCSV(){
+  const rows=[['Bill ID','Date','Time','Type','Guest / Table','Items','Amount (INR)','Status','Paid On']];
+  (S.bills||[]).forEach(b=>{
+    rows.push([
+      b.id,
+      b.date,
+      b.time,
+      b.type,
+      `"${String(b.to).replace(/"/g,'""')}"`,
+      `"${b.lines.map(l=>l[0]).join('; ').replace(/"/g,'""')}"`,
+      b.amount,
+      b.paid!==false?'Paid':'Not Paid',
+      b.paidOn||''
+    ]);
+  });
+  const csv=rows.map(r=>r.join(',')).join('\n');
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=`${S.name.replace(/\s+/g,'_')}_Bills_${today()}.csv`;
+  a.click();
+}
+
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+function addBill(b){b.id=S.bills.length?Math.max(...S.bills.map(x=>x.id))+1:1;b.date=today();b.time=new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});S.bills.push(b);return b.id}
+function checkin(i){const g=$('g'+i).value.trim();if(!g)return;S.rooms[i].st='occ';S.rooms[i].guest=g;S.rooms[i].in=today();save();render()}
+function checkout(i){const r=S.rooms[i];const n=Math.max(1,Math.round((new Date(today())-new Date(r.in||today()))/864e5));const amt=n*r.price;viewBill=addBill({type:'Hotel',paid:false,to:r.guest,lines:[['Room '+r.n+' ('+r.type+') × '+n+' night'+(n>1?'s':'')+' @ '+inr(r.price),amt]],amount:amt});r.st='clean';r.guest='';view='bills';save();render()}
+function setFree(i){S.rooms[i].st='free';save();render()}
+function addItem(k){S.tables[selT-1].order.push(k);save();render()}
+function clearT(){S.tables[selT-1].order=[];save();render()}
+function bill(){const t=S.tables[selT-1],c={};t.order.forEach(k=>c[k]=(c[k]||0)+1);const lines=Object.keys(c).map(k=>[S.menu[k][0]+' × '+c[k],S.menu[k][1]*c[k]]);const amt=tot(t);viewBill=addBill({type:'Restaurant',paid:false,to:'Table '+t.n,lines,amount:amt});t.order=[];view='bills';save();render()}
+const tot=t=>t.order.reduce((a,k)=>a+S.menu[k][1],0);
+
+function dash(){const f=S.rooms.filter(r=>r.st=='free').length,o=S.rooms.filter(r=>r.st=='occ').length,open=S.tables.filter(t=>t.order.length).length;
+return `<div class="grid"><div class="card"><div class="mu">Rooms occupied</div><div class="big">${o}/${S.rooms.length}</div></div>
+<div class="card"><div class="mu">Rooms free</div><div class="big">${f}</div></div>
+<div class="card"><div class="mu">Open tables</div><div class="big">${open}/${S.tables.length}</div></div>
+<div class="card"><div class="mu">Hotel revenue</div><div class="big">${inr(S.rev.hotel)}</div></div>
+<div class="card"><div class="mu">Restaurant revenue</div><div class="big">${inr(S.rev.rest)}</div></div>
+<div class="card"><div class="mu">Total revenue</div><div class="big">${inr(S.rev.hotel+S.rev.rest)}</div></div><div class="card"><div class="mu">Bills not paid</div><div class="big bad">${S.bills.filter(x=>x.paid===false).length}</div></div></div>`}
+
+function hotel(){return `<div class="grid">${S.rooms.map((r,i)=>`<div class="card"><div class="row"><b>Room ${r.n}</b><span class="tag ${r.st=='free'?'ok':r.st=='occ'?'bad':'warn'}">${{free:'Available',occ:'Occupied',clean:'Cleaning'}[r.st]}</span></div>
+<div class="mu">${r.type} · ${inr(r.price)}/night</div>
+${r.st=='free'?`<div class="f" style="margin-top:8px"><input id="g${i}" placeholder="Guest name"><button class="s" onclick="checkin(${i})">Check in</button></div>`:
+r.st=='occ'?`<div style="margin:8px 0">Guest: <b>${esc(r.guest)}</b></div><button class="s" onclick="checkout(${i})">Check out & bill</button>`:
+`<button class="s g" style="margin-top:8px" onclick="setFree(${i})">Mark ready</button>`}</div>`).join('')}</div>`}
+
+function rest(){const t=S.tables[selT-1];return `<div class="grid">${S.tables.map(x=>`<div class="card ${x.n==selT?'sel':''}" onclick="selT=${x.n};render()" style="cursor:pointer"><b>Table ${x.n}</b><div class="${x.order.length?'warn':'ok'}">${x.order.length?x.order.length+' items · '+inr(tot(x)):'Free'}</div></div>`).join('')}</div>
+<h2>Table ${selT} order</h2><div class="card">${t.order.length?t.order.map(k=>`<div class="row"><span>${esc(S.menu[k][0])}</span><span>${inr(S.menu[k][1])}</span></div>`).join('')+`<div class="row"><b>Total</b><b>${inr(tot(t))}</b></div><div class="row"><button onclick="bill()">Bill & close</button><button class="g" onclick="clearT()">Clear</button></div>`:'<span class="mu">No items yet. Tap menu below.</span>'}</div>
+<h2>Menu</h2><div class="grid">${S.menu.map((m,k)=>`<button class="g" onclick="addItem(${k})">${esc(m[0])}<br><span class="mu">${inr(m[1])}</span></button>`).join('')}</div>`}
+
+function payBill(id,p){const b=S.bills.find(x=>x.id==id);if(!b||(b.paid!==false)==p)return;b.paid=p;b.paidOn=p?today():'';S.rev[b.type=='Hotel'?'hotel':'rest']+=p?b.amount:-b.amount;save();render()}
+
+function bills(){if(viewBill){const b=S.bills.find(x=>x.id==viewBill);if(b)return `<div class="card" id="bill" style="max-width:420px"><div style="text-align:center"><b style="font-size:20px">${esc(S.name)}</b><div class="mu">${b.type} bill #${b.id}</div><div class="mu">${b.date} ${b.time}</div></div><hr style="border:0;border-top:1px dashed var(--bd)"><div class="mu">To: ${esc(b.to)}</div><div class="row"><span>Status</span><span class="tag ${b.paid!==false?'ok':'bad'}">${b.paid!==false?'PAID'+(b.paidOn?' '+b.paidOn:''):'NOT PAID'}</span></div>${b.lines.map(l=>`<div class="row"><span>${esc(l[0])}</span><span>${inr(l[1])}</span></div>`).join('')}<hr style="border:0;border-top:1px dashed var(--bd)"><div class="row"><b>Total</b><b style="font-size:20px">${inr(b.amount)}</b></div><div style="text-align:center" class="mu">Thank you!</div></div><div class="row noprint" style="max-width:420px;margin-top:10px"><label><input type="checkbox" style="width:auto" ${b.paid!==false?'checked':''} onchange="payBill(${b.id},this.checked)"> Paid</label><button onclick="window.print()">Print</button><button class="g" onclick="viewBill=null;render()">All bills</button></div>`}
+return S.bills.length?[...S.bills].reverse().map(b=>`<div class="card row" style="cursor:pointer;margin-bottom:8px" onclick="viewBill=${b.id};render()"><span><b>#${b.id}</b> ${b.type} · ${esc(b.to)}<div class="mu" style="font-size:12px">${b.date} ${b.time}</div></span><span style="text-align:right"><b>${inr(b.amount)}</b><div class="tag ${b.paid!==false?'ok':'bad'}">${b.paid!==false?'Paid':'Not paid'}</div></span></div>`).join(''):'<div class="mu">No bills yet. Check out a guest or bill a table.</div>'}
+
+function report(){const ab=S.bills,b=ab.filter(x=>x.paid!==false),unp=ab.filter(x=>x.paid===false).reduce((s,x)=>s+x.amount,0),t=today(),sb=a=>a.reduce((x,y)=>x+y.amount,0),sw=a=>a.reduce((x,w)=>x+w.sal,0),all=sb(b),pd=sw(S.staff.filter(w=>w.paid)),up=sw(S.staff.filter(w=>!w.paid)),days=[...new Set(b.map(x=>x.date))].sort().reverse().slice(0,7),c=(l,v,k)=>`<div class="card"><div class="mu">${l}</div><div class="big ${k||''}">${inr(v)}</div></div>`;
+return `<div style="text-align:center;margin-bottom:10px"><b style="font-size:20px">${esc(S.name)}</b><div class="mu">Report · ${t}</div></div><div class="grid">${c('Today',sb(b.filter(x=>x.date==t)))}${c('All time',all)}${c('Hotel',sb(b.filter(x=>x.type=='Hotel')))}${c('Restaurant',sb(b.filter(x=>x.type=='Restaurant')))}${c('Salary paid',pd)}${c('Bills not paid',unp,'bad')}${c('Salary not paid',up,'bad')}${c('Net (revenue − salary paid)',all-pd,all-pd>=0?'ok':'bad')}</div><h2>Last 7 days</h2><div class="card">${days.length?days.map(d=>{const x=b.filter(y=>y.date==d);return `<div class="row"><span>${d}</span><span class="mu">Hotel ${inr(sb(x.filter(y=>y.type=='Hotel')))} · Rest. ${inr(sb(x.filter(y=>y.type=='Restaurant')))}</span><b>${inr(sb(x))}</b></div>`}).join(''):'<span class="mu">No bills yet.</span>'}</div><div class="row noprint" style="margin-top:12px;justify-content:flex-start"><button onclick="window.print()">Print report</button><button class="g" onclick="exportCSV()">Download Excel / CSV</button></div>`}
+
+function due(){return S.staff.filter(w=>!w.paid&&w.pay&&w.pay<=today())}
+function banner(){const d=due();return d.length?`<div class="card noprint" style="border-color:var(--bad);color:var(--bad);margin-bottom:12px"><b>⚠ Salary not paid:</b> ${d.map(w=>esc(w.name)+' ('+inr(w.sal)+', due '+w.pay+')').join(', ')}. Open Staff and select Paid.</div>`:''}
+function addW(){S.staff.push({id:Date.now(),name:'New worker',role:'Staff',sal:10000,pay:today(),paid:false,paidOn:'',att:{}});save();render()}
+function upW(i,f,v){const w=S.staff[i];if(f=='sal')w.sal=+v||0;else if(f=='pay')w.pay=v;else w[f]=v.trim()||w[f];save();render()}
+function setPaid(i,p){const w=S.staff[i];w.paid=p;w.paidOn=p?today():'';save();render()}
+function nextM(i){const w=S.staff[i],d=new Date(w.pay||today());d.setMonth(d.getMonth()+1);w.pay=d.toISOString().slice(0,10);w.paid=false;w.paidOn='';save();render()}
+function delW(i){S.staff.splice(i,1);save();render()}
+function mark(i,v){S.staff[i].att[today()]=v;save();render()}
+
+function staff(){const t=today(),m=t.slice(0,7),sw=a=>a.reduce((x,w)=>x+w.sal,0);
+return `<div class="grid"><div class="card"><div class="mu">Workers</div><div class="big">${S.staff.length}</div></div><div class="card"><div class="mu">Salary paid</div><div class="big ok">${inr(sw(S.staff.filter(w=>w.paid)))}</div></div><div class="card"><div class="mu">Salary not paid</div><div class="big bad">${inr(sw(S.staff.filter(w=>!w.paid)))}</div></div></div><h2>Workers</h2>${S.staff.map((w,i)=>{const a=w.att[t],ks=Object.keys(w.att).filter(k=>k.startsWith(m)),P=ks.filter(k=>w.att[k]=='P').length;return `<div class="card" style="margin-bottom:10px"><div class="row" style="flex-wrap:wrap"><input style="flex:1;min-width:110px" value="${esc(w.name)}" onchange="upW(${i},'name',this.value)"><input style="width:110px" value="${esc(w.role)}" onchange="upW(${i},'role',this.value)"><input style="width:110px" inputmode="numeric" value="${w.sal}" onchange="upW(${i},'sal',this.value)"></div><div class="row" style="flex-wrap:wrap"><span>Today: <b>${a=='P'?'Present':a=='A'?'Absent':'Not marked'}</b></span><span><button class="s ${a=='P'?'':'g'}" onclick="mark(${i},'P')">Present</button> <button class="s ${a=='A'?'':'g'}" onclick="mark(${i},'A')">Absent</button></span></div><div class="mu" style="font-size:13px">This month: ${P} present, ${ks.length-P} absent</div><div class="row" style="flex-wrap:wrap;margin-top:10px"><label>Pay date <input type="date" style="width:auto" value="${w.pay}" onchange="upW(${i},'pay',this.value)"></label><span class="tag ${w.paid?'ok':'bad'}">${w.paid?'Paid '+w.paidOn:(w.pay<=t?'Not paid – DUE':'Not paid')}</span></div><div class="row" style="flex-wrap:wrap"><label><input type="checkbox" style="width:auto" ${w.paid?'checked':''} onchange="setPaid(${i},this.checked)"> Paid</label><span><button class="g s" onclick="nextM(${i})">Next month</button> <button class="g s" onclick="delW(${i})">Delete</button></span></div></div>`}).join('')||'<div class="mu">No workers yet.</div>'}<button onclick="addW()">+ Add worker</button>`}
+
+function upRoom(i,f,v){S.rooms[i][f]=f=='price'?(+v||0):f=='n'?(+v||S.rooms[i].n):v.trim()||S.rooms[i][f];save();render()}
+function addRoom(){const n=S.rooms.length?Math.max(...S.rooms.map(r=>r.n))+1:101;S.rooms.push({n,type:'Single',price:1500,st:'free',guest:''});save();render()}
+function delRoom(i){if(S.rooms[i].st=='occ')return;S.rooms.splice(i,1);save();render()}
+function upMenu(k,f,v){if(f=='p')S.menu[k][1]=+v||0;else S.menu[k][0]=v.trim()||S.menu[k][0];save();render()}
+function addMenu(){S.menu.push(['New item',100]);save();render()}
+function delMenu(k){S.menu.splice(k,1);S.tables.forEach(t=>t.order=t.order.filter(x=>x!=k).map(x=>x>k?x-1:x));save();render()}
+function addTable(){S.tables.push({n:S.tables.length+1,order:[]});save();render()}
+function delTable(){const t=S.tables[S.tables.length-1];if(!t||t.order.length||S.tables.length<2)return;S.tables.pop();if(selT>S.tables.length)selT=S.tables.length;save();render()}
+
+function edit(){return `
+<h2 style="margin-top:0">Google Sheets Cloud Sync</h2>
+<div class="card f">
+  <div class="mu" style="font-size:13px">Connect your Google Apps Script URL so rooms, restaurant orders, bills, and staff sync live across all desktops, tablets, and phones.</div>
+  <input id="cfg-url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(cfg.url)}">
+  <input id="cfg-tok" placeholder="Secret Token / Password" value="${esc(cfg.token)}">
+  <div class="row" style="justify-content:flex-start">
+    <button onclick="saveCfg()">Save & Connect</button>
+    <button class="g" onclick="pushCloud()">Force Push to Sheet</button>
+    <button class="g" onclick="showSetup=true;render()">Setup Guide & Formulas</button>
+  </div>
+</div>
+<h2>Hotel name</h2><input value="${esc(S.name)}" onchange="S.name=this.value.trim()||'StayDine';save();render()">
+<h2>Rooms</h2>${S.rooms.map((r,i)=>`<div class="card row" style="flex-wrap:wrap"><input style="width:80px" value="${r.n}" onchange="upRoom(${i},'n',this.value)"><input style="flex:1;min-width:90px" value="${esc(r.type)}" onchange="upRoom(${i},'type',this.value)"><input style="width:100px" value="${r.price}" inputmode="numeric" onchange="upRoom(${i},'price',this.value)"><button class="g s" onclick="delRoom(${i})">${r.st=='occ'?'Occupied':'Delete'}</button></div>`).join('')}<button onclick="addRoom()" style="margin-top:8px">+ Add room</button>
+<h2>Menu</h2>${S.menu.map((m,k)=>`<div class="card row"><input style="flex:1" value="${esc(m[0])}" onchange="upMenu(${k},'n',this.value)"><input style="width:100px" value="${m[1]}" inputmode="numeric" onchange="upMenu(${k},'p',this.value)"><button class="g s" onclick="delMenu(${k})">Delete</button></div>`).join('')}<button onclick="addMenu()" style="margin-top:8px">+ Add menu item</button>
+<h2>Tables</h2><div class="card row"><b>${S.tables.length} tables</b><span><button class="g s" onclick="delTable()">−</button> <button class="s" onclick="addTable()">+</button></span></div><div class="mu" style="font-size:12px;margin-top:6px">Occupied rooms and tables with open orders can’t be removed.</div>`}
+
+function setupModal(){
+  if(!showSetup)return '';
+  return `<div class="modal-bg noprint" onclick="if(event.target===this){showSetup=false;render()}">
+    <div class="modal">
+      <div class="row"><b style="font-size:18px">Google Sheets Setup & Formulas</b><button class="g s" onclick="showSetup=false;render()">Close</button></div>
+      <p class="mu" style="font-size:13px">1. Create a Google Sheet with 4 tabs: <b>State</b>, <b>Bills</b>, <b>Staff</b>, and <b>Daily_Summary</b>.</p>
+      <p class="mu" style="font-size:13px">2. Open <b>Extensions → Apps Script</b>, paste this code, and deploy as a <b>Web App</b> (Execute as: Me, Access: Anyone):</p>
+      <pre>const SS = SpreadsheetApp.getActiveSpreadsheet();
+const SECRET_TOKEN = "YOUR_SECRET_PASSWORD";
+
+function doGet(e) {
+  if (e.parameter.token !== SECRET_TOKEN) return jsonOut({ error: "Unauthorized" });
+  const raw = SS.getSheetByName("State").getRange("A1").getValue();
+  return jsonOut({ state: raw ? JSON.parse(raw) : null });
+}
+
+function doPost(e) {
+  const p = JSON.parse(e.postData.contents);
+  if (p.token !== SECRET_TOKEN) return jsonOut({ error: "Unauthorized" });
+  const S = p.state;
+  SS.getSheetByName("State").getRange("A1").setValue(JSON.stringify(S));
+
+  const bs = SS.getSheetByName("Bills");
+  bs.clearContents();
+  bs.appendRow(["Bill ID","Date","Time","Type","Guest / Table","Items","Amount (₹)","Status","Paid On"]);
+  (S.bills || []).forEach(b => bs.appendRow([b.id,b.date,b.time,b.type,b.to,b.lines.map(l=>l[0]).join(", "),b.amount,b.paid!==false?"Paid":"Not Paid",b.paidOn||""]));
+
+  const ss = SS.getSheetByName("Staff");
+  ss.clearContents();
+  ss.appendRow(["ID","Name","Role","Salary (₹)","Pay Date","Paid","Paid On","Attendance"]);
+  (S.staff || []).forEach(w => ss.appendRow([w.id,w.name,w.role,w.sal,w.pay,w.paid?"Yes":"No",w.paidOn||"",JSON.stringify(w.att||{})]));
+  return jsonOut({ ok: true });
+}
+function jsonOut(o){return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);}</pre>
+      <p class="mu" style="font-size:13px">3. In <b>Daily_Summary</b> tab, paste these formulas:</p>
+      <div style="font-size:12px"><b>Cell A1 (Daily Hotel & Restaurant Revenue):</b></div>
+      <pre>=QUERY(Bills!A2:I, "SELECT B, SUM(G) WHERE B IS NOT NULL AND H = 'Paid' GROUP BY B PIVOT D ORDER BY B DESC LABEL B 'Date'", 0)</pre>
+      <div style="font-size:12px"><b>Cell D1 (Total Paid Revenue):</b></div>
+      <pre>=ARRAYFORMULA(IF(A1:A="Date", "Total Paid (₹)", IF(A1:A="", "", B1:B + C1:C)))</pre>
+      <div style="font-size:12px"><b>Cell E1 (Unpaid Pending Bills):</b></div>
+      <pre>=ARRAYFORMULA(IF(A1:A="Date", "Unpaid Bills (₹)", IF(A1:A="", "", SUMIFS(Bills!G:G, Bills!B:B, A1:A, Bills!H:H, "Not Paid"))))</pre>
+    </div>
+  </div>`;
+}
+
+function headerHtml(){
+  return `<header class="noprint">
+    <b style="font-size:20px">${esc(S.name)}</b>
+    <div class="sync-bar">
+      <span id="sync-status" class="mu" style="font-size:12px">${esc(syncStatus)}</span>
+      <button class="g s" onclick="syncNow()">Sync Now</button>
+      <button class="g s" onclick="showSetup=true;render()">Sheet Setup</button>
+    </div>
+  </header>`;
+}
+
+function renderHeaderOnly(){
+  const el=document.getElementById('sync-status');
+  if(el)el.textContent=syncStatus;
+}
+
+function render(){
+  const a=$('app');
+  const v={dash,hotel,rest,edit,bills,report,staff}[view]();
+  a.innerHTML=`${headerHtml()}
+  <nav class="noprint">${[['dash','Dashboard'],['hotel','Hotel'],['rest','Restaurant'],['bills','Bills'],['report','Report'],['staff','Staff'],['edit','Edit']].map(([k,l])=>`<button class="${view==k?'':'g'}" onclick="view='${k}';render()">${l}</button>`).join('')}</nav>${banner()}${v}${setupModal()}`;
+}
+
+render();
+pullCloud(false);
+setInterval(()=>pullCloud(false),SYNC_INTERVAL_MS);
+try{const d=due();if(d.length)alert('Salary not paid: '+d.map(w=>w.name).join(', '))}catch(e){}
+</script></body></html>
